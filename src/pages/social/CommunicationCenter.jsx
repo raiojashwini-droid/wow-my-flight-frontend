@@ -536,15 +536,19 @@ export default function CommunicationCenter() {
       }
       setIsSending(true);
       try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 15000);
         const res = await fetch(`${getBackendUrl()}/api/email/send`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             to: recipient.trim(),
             subject: emailSubject?.trim() || 'Update from Wow My Flight',
             text: messageText,
           }),
         });
+        clearTimeout(timeoutId);
         const data = await res.json();
         if (!res.ok || !data?.success) {
           throw new Error(data?.error || 'Failed to send email');
