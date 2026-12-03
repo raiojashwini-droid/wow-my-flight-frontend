@@ -587,6 +587,19 @@ export default function Quotes() {
           await fetchQuotesFromApi();
         }
       }
+
+      if (status === 'Sent' && finalQuoteObj.customerEmail) {
+        await fetch(`${backendUrl}/api/quotes/${finalQuoteObj.id}/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channel: 'email',
+            recipient: finalQuoteObj.customerEmail,
+            subject: `Flight Quotation Proposal (${finalQuoteObj.id}): ${engineData.origin} → ${engineData.destination} — Wow My Flight`,
+            message: `Dear ${finalQuoteObj.customerName},\n\nYour flight quotation (${finalQuoteObj.id}) for ${engineData.origin} → ${engineData.destination} (${engineData.cabinClass}) is ready.\n\nTotal Price: $${finalQuoteObj.primaryCustomerPrice || 0}\nAirline: ${primary.airline || 'Airline'} (${primary.flightNumber || ''})\nValid For: ${engineData.expiryHours} hours\n\nThank you,\nWow My Flight Team`,
+          }),
+        });
+      }
     } catch (e) {
       console.warn('[Quotes] API POST warning:', e.message);
     }
@@ -699,8 +712,25 @@ export default function Quotes() {
     navigate(`/${getRolePrefix()}/bookings`);
   };
 
-  const handleDirectSendToCustomer = (quote) => {
+  const handleDirectSendToCustomer = async (quote) => {
     handleUpdateStatus(quote.id, 'Sent');
+    if (quote.customerEmail) {
+      try {
+        const backendUrl = getBackendUrl();
+        await fetch(`${backendUrl}/api/quotes/${quote.id}/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channel: 'email',
+            recipient: quote.customerEmail,
+            subject: `Flight Quotation Proposal (${quote.id}): ${quote.route || 'Flight Itinerary'} — Wow My Flight`,
+            message: `Dear ${quote.customerName || 'Traveler'},\n\nYour flight quotation (${quote.id}) for ${quote.route || 'your itinerary'} is ready.\n\nTotal Price: $${quote.primaryCustomerPrice || quote.totalPrice || 0}\n\nThank you,\nWow My Flight Team`,
+          }),
+        });
+      } catch (e) {
+        console.warn('[Quotes] Direct send email warning:', e.message);
+      }
+    }
     showAlert(`🚀 Quote ${quote.id} sent directly to ${quote.customerName} (${quote.customerEmail} & ${quote.customerPhone})!`, 'success');
   };
 
