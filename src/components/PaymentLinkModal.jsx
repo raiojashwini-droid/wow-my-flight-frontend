@@ -20,6 +20,8 @@ import WhatsAppIcon from '@mui/icons-material/WhatsApp';
 import EmailIcon from '@mui/icons-material/Email';
 import SmsIcon from '@mui/icons-material/Sms';
 import LinkIcon from '@mui/icons-material/Link';
+import CircularProgress from '@mui/material/CircularProgress';
+import { getBackendUrl } from '../config/backend';
 
 export default function PaymentLinkModal({ open, onClose, onSubmit, customerName, bookingRef, amount, currency, description, initialData }) {
   const [data, setData] = useState({
@@ -48,7 +50,9 @@ export default function PaymentLinkModal({ open, onClose, onSubmit, customerName
   }, [open, customerName, bookingRef, amount, currency, description, initialData]);
 
   const [generated, setGenerated] = useState(false);
-  const [mockLink, setMockLink] = useState('https://pay.wowmyflight.com/lnk/WMF-' + Math.random().toString(36).substring(4, 9).toUpperCase());
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState('');
+  const [mockLink, setMockLink] = useState('');
 
   const set = (key) => (e) => setData({ ...data, [key]: e.target.value });
 
@@ -61,8 +65,32 @@ export default function PaymentLinkModal({ open, onClose, onSubmit, customerName
     }));
   };
 
-  const handleGenerate = () => {
-    setGenerated(true);
+  const handleGenerate = async () => {
+    setGenerating(true);
+    setGenerateError('');
+    try {
+      const res = await fetch(`${getBackendUrl()}/api/payments/create-checkout-session`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customerName: data.customer,
+          bookingRef: data.booking,
+          amount: Number(data.amount),
+          currency: data.currency,
+          description: data.description,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success || !json?.url) {
+        throw new Error(json?.error || 'Could not create Stripe payment link');
+      }
+      setMockLink(json.url);
+      setGenerated(true);
+    } catch (err) {
+      setGenerateError(err.message);
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const handleSend = () => {
@@ -196,6 +224,13 @@ export default function PaymentLinkModal({ open, onClose, onSubmit, customerName
             </Box>
           </Box>
 
+          {/* Error message if Stripe failed */}
+          {generateError && (
+            <Typography variant="caption" color="error" sx={{ fontWeight: 700 }}>
+              ⚠️ {generateError}
+            </Typography>
+          )}
+
           {/* Generated link preview */}
           {generated && (
             <>
@@ -229,10 +264,12 @@ export default function PaymentLinkModal({ open, onClose, onSubmit, customerName
           <Button 
             variant="contained" 
             color="success" 
-            onClick={handleGenerate} 
+            onClick={handleGenerate}
+            disabled={generating}
+            startIcon={generating ? <CircularProgress size={16} color="inherit" /> : null}
             sx={{ minHeight: 38, fontWeight: 800, px: 2.5 }}
           >
-            Generate Link
+            {generating ? 'Generating Stripe Link...' : 'Generate Link'}
           </Button>
         ) : (
           <Button 

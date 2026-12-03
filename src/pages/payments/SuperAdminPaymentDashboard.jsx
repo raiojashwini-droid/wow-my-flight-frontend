@@ -1,6 +1,6 @@
 import { getBackendUrl } from '../../config/backend.js';
 import React, { useState, useMemo, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import Box from '@mui/material/Box';
 import Typography from '@mui/material/Typography';
 import Paper from '@mui/material/Paper';
@@ -91,6 +91,8 @@ export const INITIAL_WEBHOOK_LOGS = [
 
 export const SuperAdminPaymentDashboard = () => {
   const { showAlert } = useAlert();
+  const location = useLocation();
+  const navigate = useNavigate();
 
   // Tab State
   const [activeTab, setActiveTab] = useState('PROFITABILITY');
@@ -102,12 +104,34 @@ export const SuperAdminPaymentDashboard = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
 
-  // Fetch real database payments & live bookings, and map to dynamic financial records
+  // Verify Stripe Checkout return & load real database payments & live bookings
   useEffect(() => {
     let isMounted = true;
     const loadRealFinancialRecords = async () => {
       try {
         const backendUrl = getBackendUrl();
+
+        // If redirected back from Stripe Checkout, verify and auto-mark payment as Paid
+        const params = new URLSearchParams(location.search);
+        const sessionId = params.get('session_id');
+        const stripeStatus = params.get('stripe_status');
+        if (sessionId) {
+          try {
+            const verifyRes = await fetch(`${backendUrl}/api/payments/verify-session?session_id=${encodeURIComponent(sessionId)}`).then(r => r.json());
+            if (verifyRes?.success && verifyRes?.paid && isMounted) {
+              showAlert(`✓ Payment Successful! Invoice ${verifyRes.invoiceNumber || ''} ($${verifyRes.amountTotal}) verified via Stripe.`, 'success');
+            }
+          } catch (vErr) {
+            console.warn('Stripe verify warning:', vErr.message);
+          }
+          if (isMounted) {
+            navigate(location.pathname, { replace: true });
+          }
+        } else if (stripeStatus === 'cancelled' && isMounted) {
+          showAlert('Stripe payment was cancelled.', 'warning');
+          navigate(location.pathname, { replace: true });
+        }
+
         const [bookingsRes, paymentsRes] = await Promise.all([
           fetch(`${backendUrl}/api/bookings`).then(r => r.json()).catch(() => ({ data: [] })),
           fetch(`${backendUrl}/api/payments`).then(r => r.json()).catch(() => ({ data: [] }))
@@ -118,8 +142,60 @@ export const SuperAdminPaymentDashboard = () => {
 
         const combinedRecords = [];
 
-        // 1. Map real live bookings first (e.g. BK-7481 — abcd k)
+        // 1. Map real live payments from payments table first so recent Stripe/payment links appear at top
+        rawPayments.forEach((p, idx) => {
+          const amt = Number(p.amount) || Number(p.totalPaid) || 1200;
+          const cost = Math.round(amt * 0.85);
+          const fee = Math.round(amt * 0.025);
+          const profit = amt - cost - fee;
+          const status = p.status === 'Paid' ? 'Payment Successful' : (p.status === 'Pending' ? 'Payment Pending' : (p.status || 'Payment Pending'));
+
+          combinedRecords.push({
+            id: p.invoiceNumber || p.bookingId || `INV-${1000 + idx}`,
+            bookingId: p.bookingId || p.invoiceNumber || `INV-${1000 + idx}`,
+            pnr: p.transactionId || `WMF${String(idx + 1).padStart(3, '0')}`,
+            customerName: p.customerName || p.clientName || 'Valued Client',
+            route: p.serviceName || 'JFK → DXB',
+            agentName: p.agentName || 'Finance Desk',
+            supplierName: 'GDS Carrier Gateway',
+            customerPrice: amt,
+            supplierCost: cost,
+            processingFee: fee,
+            refunds: 0.00,
+            discounts: Number(p.discount) || 0.00,
+            grossProfit: profit,
+            profitMarginPct: Number(((profit / (amt || 1)) * 100).toFixed(1)),
+            paymentStatus: status,
+            paymentLink: p.paymentLink || '',
+            webhookEventId: `evt_${(p.invoiceNumber || p.id || idx).toString().toLowerCase()}`,
+            webhookSignature: 'HMAC-SHA256: VALID 🟢',
+            webhookTimestamp: p.paidAt ? new Date(p.paidAt).toLocaleString() : (p.createdAt ? new Date(p.createdAt).toLocaleString() : 'Live Synced'),
+            invoice: {
+              id: p.invoiceNumber || `INV-${1000 + idx}`,
+              issueDate: p.createdAt ? new Date(p.createdAt).toLocaleDateString() : 'Today',
+              amount: `$${amt.toLocaleString()}`,
+              status
+            },
+            payment: {
+              amountPaid: `$${(p.totalPaid || (p.status === 'Paid' ? amt : 0)).toLocaleString()}`,
+              method: p.method || 'Stripe Card',
+              date: p.paidAt ? new Date(p.paidAt).toLocaleDateString() : (p.createdAt ? new Date(p.createdAt).toLocaleDateString() : 'Today'),
+              txnRef: p.transactionId || `TXN-${p.invoiceNumber || 'LIVE'}`
+            },
+            refund: { amount: '$0.00', status: 'None', reason: 'N/A' },
+            chargeback: { status: 'Normal / Cleared 🟢', riskLevel: 'LOW 🟢', eSignSigned: true },
+            supplierPayable: { netAmount: `$${cost.toLocaleString()}`, supplier: 'GDS Direct', dueDate: 'Net 30' },
+            commission: { grossCommission: `$${Math.round(amt * 0.1).toLocaleString()}`, rate: '10.0%' },
+            agentCommission: { agentShare: `$${Math.round(amt * 0.05).toLocaleString()} (5%)`, agentName: p.agentName || 'Finance Desk' },
+            markup: { amount: `$${profit.toLocaleString()}`, pct: `${Number(((profit / (amt || 1)) * 100).toFixed(1))}%` },
+            serviceFee: { amount: '$50.00', type: 'Flight Concierge Fee' },
+            tax: { amount: '$80.00', breakdown: 'Airport Security & Customs' }
+          });
+        });
+
+        // 2. Map real live bookings (e.g. BK-7481 — abcd k)
         rawBookings.forEach((b) => {
+          if (b.bookingId && combinedRecords.some(r => r.id === b.bookingId)) return;
           const amt = typeof b.amount === 'string' ? parseFloat(b.amount.replace(/[^0-9.]/g, '')) || 474 : (Number(b.amount) || 474);
           const fareCost = typeof b.fare === 'string' ? parseFloat(b.fare.replace(/[^0-9.]/g, '')) || 316 : (Number(b.fare) || 316);
           const fee = Math.round(amt * 0.025); // gateway processing fee (2.5%)
@@ -170,63 +246,12 @@ export const SuperAdminPaymentDashboard = () => {
           });
         });
 
-        // 2. Map real live payments from payments table (without dummy fallback words)
-        rawPayments.forEach((p, idx) => {
-          if (p.bookingId && combinedRecords.some(r => r.id === p.bookingId)) return;
-          const amt = Number(p.amount) || Number(p.totalPaid) || 1200;
-          const cost = Math.round(amt * 0.85);
-          const fee = Math.round(amt * 0.025);
-          const profit = amt - cost - fee;
-          const status = p.status === 'Paid' ? 'Payment Successful' : (p.status || 'Payment Pending');
-
-          combinedRecords.push({
-            id: p.invoiceNumber || p.bookingId || `INV-${1000 + idx}`,
-            bookingId: p.bookingId || p.invoiceNumber || `INV-${1000 + idx}`,
-            pnr: p.transactionId || (p.paymentLink ? p.paymentLink.split('/').pop() : `WMF${String(idx + 1).padStart(3, '0')}`),
-            customerName: p.customerName || p.clientName || 'Valued Client',
-            route: 'JFK → DXB',
-            agentName: p.agentName || 'Finance Desk',
-            supplierName: 'GDS Carrier Gateway',
-            customerPrice: amt,
-            supplierCost: cost,
-            processingFee: fee,
-            refunds: 0.00,
-            discounts: Number(p.discount) || 0.00,
-            grossProfit: profit,
-            profitMarginPct: Number(((profit / (amt || 1)) * 100).toFixed(1)),
-            paymentStatus: status,
-            webhookEventId: `evt_${(p.invoiceNumber || p.id).toLowerCase()}`,
-            webhookSignature: 'HMAC-SHA256: VALID 🟢',
-            webhookTimestamp: p.createdAt ? new Date(p.createdAt).toLocaleString() : 'Live Synced',
-            invoice: {
-              id: p.invoiceNumber || `INV-${1000 + idx}`,
-              issueDate: p.createdAt ? new Date(p.createdAt).toLocaleDateString() : 'Today',
-              amount: `$${amt.toLocaleString()}`,
-              status
-            },
-            payment: {
-              amountPaid: `$${(p.totalPaid || (p.status === 'Paid' ? amt : 0)).toLocaleString()}`,
-              method: p.method || 'Stripe Card',
-              date: p.createdAt ? new Date(p.createdAt).toLocaleDateString() : 'Today',
-              txnRef: p.transactionId || `TXN-${p.invoiceNumber || 'LIVE'}`
-            },
-            refund: { amount: '$0.00', status: 'None', reason: 'N/A' },
-            chargeback: { status: 'Normal / Cleared 🟢', riskLevel: 'LOW 🟢', eSignSigned: true },
-            supplierPayable: { netAmount: `$${cost.toLocaleString()}`, supplier: 'GDS Direct', dueDate: 'Net 30' },
-            commission: { grossCommission: `$${Math.round(amt * 0.1).toLocaleString()}`, rate: '10.0%' },
-            agentCommission: { agentShare: `$${Math.round(amt * 0.05).toLocaleString()} (5%)`, agentName: p.agentName || 'Finance Desk' },
-            markup: { amount: `$${profit.toLocaleString()}`, pct: `${Number(((profit / (amt || 1)) * 100).toFixed(1))}%` },
-            serviceFee: { amount: '$50.00', type: 'Flight Concierge Fee' },
-            tax: { amount: '$80.00', breakdown: 'Airport Security & Customs' }
-          });
-        });
-
         if (isMounted) {
           setFinancialRecords(combinedRecords);
 
           if (combinedRecords.length > 0) {
             const dynamicLinks = combinedRecords.map(r => ({
-              link: `https://pay.wowmyflight.com/lnk/${r.pnr}`,
+              link: r.paymentLink || `https://pay.wowmyflight.com/lnk/${r.pnr}`,
               customer: `${r.customerName} (${r.id})`,
               amount: `$${r.customerPrice.toLocaleString()}`,
               status: r.paymentStatus,
@@ -255,7 +280,7 @@ export const SuperAdminPaymentDashboard = () => {
 
     loadRealFinancialRecords();
     return () => { isMounted = false; };
-  }, []);
+  }, [location.search]);
 
   // Modals & Drawers
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);

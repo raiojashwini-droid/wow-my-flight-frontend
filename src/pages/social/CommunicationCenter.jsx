@@ -44,6 +44,7 @@ import { useAlert } from '../../contexts/AlertContext';
 import useAuth from '../../hooks/useAuth';
 import { useTelnyx } from '../../contexts/TelnyxContext';
 import { dbService } from '../../services/dbService';
+import { getBackendUrl } from '../../config/backend';
 import { sendSMS, fetchCallHistory, toE164, formatCallDuration } from '../../services/telnyxService';
 import SuperAdminSocialInbox from './SuperAdminSocialInbox';
 
@@ -533,23 +534,45 @@ export default function CommunicationCenter() {
         showAlert('Please enter recipient email and message content.', 'warning');
         return;
       }
-      addTimelineEvent({
-        id: `email_${Date.now()}`,
-        type: 'Email',
-        channel: 'Email',
-        title: emailSubject ? `Email: ${emailSubject}` : `Email Dispatched to ${recipient}`,
-        customer: selectedContact ? `${selectedContact.name} (${recipient})` : recipient,
-        agent: agentName,
-        time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        status: 'Sent',
-        details: emailSubject ? `Subject: ${emailSubject} — "${messageText}"` : `"${messageText}"`,
-        timestamp: new Date().toISOString(),
-      });
+      setIsSending(true);
+      try {
+        const res = await fetch(`${getBackendUrl()}/api/email/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: recipient.trim(),
+            subject: emailSubject?.trim() || 'Update from Wow My Flight',
+            text: messageText,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || 'Failed to send email');
+        }
 
-      setActionModalOpen(false);
-      setMessageText('');
-      setEmailSubject('');
-      showAlert(`✓ Email communication successfully logged to Customer Timeline!`, 'success');
+        addTimelineEvent({
+          id: `email_${Date.now()}`,
+          type: 'Email',
+          channel: 'Email',
+          title: emailSubject ? `Email: ${emailSubject}` : `Email Dispatched to ${recipient}`,
+          customer: selectedContact ? `${selectedContact.name} (${recipient})` : recipient,
+          agent: agentName,
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          status: 'Sent',
+          details: emailSubject ? `Subject: ${emailSubject} — "${messageText}"` : `"${messageText}"`,
+          timestamp: new Date().toISOString(),
+        });
+
+        setActionModalOpen(false);
+        setMessageText('');
+        setEmailSubject('');
+        showAlert(`✓ Email sent successfully to ${recipient}!`, 'success');
+      } catch (err) {
+        console.error('Email send error:', err);
+        showAlert(`Email error: ${err.message}`, 'error');
+      } finally {
+        setIsSending(false);
+      }
       return;
     }
 

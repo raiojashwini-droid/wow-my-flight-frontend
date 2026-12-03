@@ -361,7 +361,8 @@ const LeadsRedirect = () => {
 
 const PaymentsRedirect = () => {
   const { currentUser } = useAuth();
-  return <Navigate to={`/${getPrefixForRole(currentUser?.role)}/payments`} replace />;
+  const location = useLocation();
+  return <Navigate to={`/${getPrefixForRole(currentUser?.role)}/payments${location.search || ''}`} replace />;
 };
 
 const RootRedirect = () => {
