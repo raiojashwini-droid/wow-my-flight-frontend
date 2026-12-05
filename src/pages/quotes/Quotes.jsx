@@ -57,6 +57,7 @@ import EmailIcon from '@mui/icons-material/Email';
 import PageHeader from '../../components/PageHeader';
 import AppTable from '../../components/AppTable';
 import AppModal from '../../components/AppModal';
+import SendPQModal from '../../components/SendPQModal';
 import { MOCK_BOOKINGS, AIRLINES, CABIN_CLASSES } from '../../constants/mockData';
 import { useAlert } from '../../contexts/AlertContext';
 import { useAuth } from '../../hooks/useAuth';
@@ -113,6 +114,8 @@ export default function Quotes() {
   });
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [sendPqOpen, setSendPqOpen] = useState(false);
+  const [sendPqQuote, setSendPqQuote] = useState(null);
   const [statusFilter, setStatusFilter] = useState('');
   const [selectedQuote, setSelectedQuote] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -587,6 +590,32 @@ export default function Quotes() {
           await fetchQuotesFromApi();
         }
       }
+
+      if (status === 'Sent' && finalQuoteObj.customerEmail) {
+        await fetch(`${backendUrl}/api/quotes/${encodeURIComponent(finalQuoteObj.id)}/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            channel: 'email',
+            recipient: finalQuoteObj.customerEmail,
+            dealUrl: `${window.location.origin}/#/deal/${encodeURIComponent(finalQuoteObj.id)}`,
+            quoteSnapshot: {
+              id: finalQuoteObj.id,
+              quoteId: finalQuoteObj.id,
+              customerName: finalQuoteObj.customerName,
+              customerEmail: finalQuoteObj.customerEmail,
+              origin: engineData.origin,
+              destination: engineData.destination,
+              airline: primary.airline || 'Emirates',
+              flightNumber: primary.flightNumber || 'EK 202',
+              cabinClass: engineData.cabinClass,
+              departureDate: engineData.departDate,
+              totalPrice: finalQuoteObj.primaryCustomerPrice || 0,
+              agentName: currentUser?.name || 'Wow My Flight Concierge',
+            },
+          }),
+        });
+      }
     } catch (e) {
       console.warn('[Quotes] API POST warning:', e.message);
     }
@@ -1031,8 +1060,21 @@ export default function Quotes() {
                 </Button>
               </Tooltip>
 
+              <Tooltip title="Open Rich Quote Email Composer (Send PQ)">
+                <Button
+                  size="small"
+                  variant="contained"
+                  color="success"
+                  startIcon={<SendIcon sx={{ fontSize: 13 }} />}
+                  onClick={() => { setSendPqQuote(row); setSendPqOpen(true); }}
+                  sx={{ py: 0.4, px: 1.2, fontSize: '0.72rem', fontWeight: 800, bgcolor: '#059669', '&:hover': { bgcolor: '#047857' } }}
+                >
+                  Send PQ
+                </Button>
+              </Tooltip>
+
               <Tooltip title="Send Quote directly to Customer via Email & WhatsApp">
-                <IconButton size="small" color="primary" onClick={() => handleDirectSendToCustomer(row)}>
+                <IconButton size="small" color="primary" onClick={() => { setSendPqQuote(row); setSendPqOpen(true); }}>
                   <SendIcon fontSize="small" />
                 </IconButton>
               </Tooltip>
@@ -1869,6 +1911,14 @@ export default function Quotes() {
           </Box>
         )}
       </AppModal>
+
+      <SendPQModal
+        open={sendPqOpen}
+        onClose={() => setSendPqOpen(false)}
+        quote={sendPqQuote}
+        agentName={currentUser?.name}
+        onSent={(id) => handleUpdateStatus(id, 'Sent')}
+      />
     </Box>
   );
 }
